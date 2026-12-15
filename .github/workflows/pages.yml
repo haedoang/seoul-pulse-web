@@ -4,28 +4,53 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
 concurrency:
   group: pages
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  upload:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.pages.outputs.artifact_id }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/upload-pages-artifact@v5
+      - id: pages
+        uses: actions/upload-pages-artifact@v5
         with:
           path: site
           retention-days: 1
+
+  deploy:
+    needs: upload
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Wait for this run's Pages artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.upload.outputs.artifact_id }}
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages"
+          for delay in 0 2 4 8 16; do
+            sleep "$delay"
+            if id=$(gh api "$endpoint" --jq '.artifacts[].id') && [[ -n "$id" && "$id" == "$ARTIFACT_ID" ]]; then
+              echo "Found github-pages artifact $id"
+              exit 0
+            fi
+          done
+          echo "::error::Could not find github-pages artifact $ARTIFACT_ID in run $GITHUB_RUN_ID after 5 checks."
+          exit 1
       - id: deploy
         uses: actions/deploy-pages@v5
